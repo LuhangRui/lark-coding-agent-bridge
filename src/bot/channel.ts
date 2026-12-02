@@ -78,6 +78,8 @@ import {
 const DEBOUNCE_MS = 600;
 const STREAM_TERMINAL_GRACE_MS = 3000;
 const REACTION_CLEANUP_GRACE_MS = 1000;
+/** How often a running reply refreshes its "已运行 N秒" footer. */
+const ELAPSED_TICK_MS = 1000;
 
 const BRIDGE_AGENT_INSTRUCTIONS = [
   '你在 bridge 进程中运行，普通 lark-cli 会继承 LARK_CHANNEL=1 并进入 bridge-bound 模式。',
@@ -1130,6 +1132,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
       let cardCtrl:
         | { update(next: object | ((current: object) => object)): Promise<void> }
         | undefined;
+      let stopTicker: (() => void) | undefined;
       const progress = createLazyProgressStream(scope, replyMode, () =>
         channel.stream(
           chatId,
@@ -1141,6 +1144,10 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
                 if (progress.abandoned()) return;
                 cardCtrl = ctrl;
                 await ctrl.update(renderCard(filterForPrefs(latestState), cardRenderOptions));
+                stopTicker = startElapsedTicker(() => {
+                  if (!cardCtrl || latestState.terminal !== 'running') return;
+                  return cardCtrl.update(renderCard(filterForPrefs(latestState), cardRenderOptions));
+                });
                 await renderDone;
               },
             },
@@ -1181,6 +1188,8 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
       } catch (err) {
         if (controls.profileConfig.agentKind !== 'codex') throw err;
         log.fail('stream', err, { mode: replyMode, step: 'progress-stream' });
+      } finally {
+        stopTicker?.();
       }
       await recallIfEmptyStreamedReply(channel, progress, filterForPrefs(latestState), scope);
       if (controls.profileConfig.agentKind === 'codex') {
@@ -1198,6 +1207,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
       let latestState: RunState = initialState;
       let producerStarted = false;
       let markdownCtrl: { setContent(markdown: string): Promise<void> } | undefined;
+      let stopTicker: (() => void) | undefined;
       const progress = createLazyProgressStream(scope, replyMode, () =>
         channel.stream(
           chatId,
@@ -1207,6 +1217,10 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
               if (progress.abandoned()) return;
               markdownCtrl = ctrl;
               await ctrl.setContent(renderText(filterForPrefs(latestState)));
+              stopTicker = startElapsedTicker(() => {
+                if (!markdownCtrl || latestState.terminal !== 'running') return;
+                return markdownCtrl.setContent(renderText(filterForPrefs(latestState)));
+              });
               await renderDone;
             },
           },
@@ -1244,6 +1258,8 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
       } catch (err) {
         if (controls.profileConfig.agentKind !== 'codex') throw err;
         log.fail('stream', err, { mode: replyMode, step: 'progress-stream' });
+      } finally {
+        stopTicker?.();
       }
       await recallIfEmptyStreamedReply(channel, progress, filterForPrefs(latestState), scope);
       if (controls.profileConfig.agentKind === 'codex') {
@@ -1364,6 +1380,22 @@ function createLazyProgressStream(
 function shouldOpenProgressStream(state: RunState): boolean {
   if (state.terminal !== 'running') return false;
   return renderText({ ...state, footer: null }).trim() !== '';
+}
+
+/**
+ * Refresh a running reply once a second so its "已运行 N秒" line keeps
+ * counting. Returns a stop function; callers must invoke it when the run
+ * ends. A failed tick is harmless: the next event or tick retries.
+ */
+function startElapsedTicker(tick: () => Promise<unknown> | void): () => void {
+  const timer = setInterval(() => {
+    void Promise.resolve()
+      .then(tick)
+      .catch(() => {
+        /* ignore */
+      });
+  }, ELAPSED_TICK_MS);
+  return () => clearInterval(timer);
 }
 
 /**
@@ -1556,7 +1588,7 @@ async function processAgentStream(
   flush: (state: RunState) => Promise<void>,
 ): Promise<RunState> {
   const runStart = Date.now();
-  let state: RunState = initialState;
+  let state: RunState = { ...initialState, startedAt: runStart };
 
   // Idle watchdog: claude going silent for `idleTimeoutMs` is treated as
   // "presumed hung", we stop() and surface a timeout marker on the card.

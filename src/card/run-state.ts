@@ -24,6 +24,8 @@ export interface RunState {
   footer: FooterStatus;
   terminal: Terminal;
   errorMsg?: string;
+  /** Epoch ms when this run started. Drives the elapsed-time footer. */
+  startedAt?: number;
   /** Set when terminal === 'idle_timeout' — how long claude was idle before
    * the watchdog gave up (so the message can say "N 分钟无响应"). */
   idleTimeoutMinutes?: number;
@@ -35,6 +37,15 @@ export const initialState: RunState = {
   footer: 'thinking',
   terminal: 'running',
 };
+
+/** `12秒`, `1分23秒` — compact duration for the footer line. */
+export function formatElapsedMs(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}秒`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}分${String(seconds).padStart(2, '0')}秒`;
+}
 
 function closeStreamingText(blocks: Block[]): Block[] {
   return blocks.map((b) =>

@@ -1,5 +1,6 @@
 import { maskEmails } from './mask-email';
 import type { Block, RunState, ToolEntry } from './run-state';
+import { formatElapsedMs } from './run-state';
 import { toolHeaderText } from './tool-render';
 
 /**
@@ -12,7 +13,13 @@ import { toolHeaderText } from './tool-render';
  *   - No reasoning / thinking output (no place to fold it; would be noise)
  *   - Footer is appended inline at the bottom while running
  */
-export function renderText(state: RunState): string {
+export interface RunTextRenderOptions {
+  /** Clock used for the elapsed display. Defaults to Date.now(). */
+  now?: number;
+}
+
+export function renderText(state: RunState, options: RunTextRenderOptions = {}): string {
+  const now = options.now ?? Date.now();
   const parts: string[] = [];
 
   for (const block of state.blocks) {
@@ -29,6 +36,16 @@ export function renderText(state: RunState): string {
     parts.push(`⚠️ agent 失败:${state.errorMsg}`);
   } else if (state.terminal === 'running' && state.footer) {
     parts.push(footerLine(state.footer));
+    if (state.startedAt !== undefined) {
+      parts.push(`_⏱ 已运行 ${formatElapsedMs(now - state.startedAt)}_`);
+    }
+  }
+
+  // Only when the run actually produced something: an empty reply must stay
+  // empty so the streamed placeholder gets recalled instead of replaced by a
+  // lone duration line.
+  if (state.terminal !== 'running' && state.startedAt !== undefined && parts.length > 0) {
+    parts.push(`_⏱ 用时 ${formatElapsedMs(now - state.startedAt)}_`);
   }
 
   // Strip raw emails so the Feishu tenant audit doesn't reject the message

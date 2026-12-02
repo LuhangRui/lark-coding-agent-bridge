@@ -1,5 +1,6 @@
 import { deepMaskEmails } from './mask-email';
 import type { Block, FooterStatus, RunState, ToolEntry } from './run-state';
+import { formatElapsedMs } from './run-state';
 import { toolBodyMd, toolHeaderText } from './tool-render';
 
 const REASONING_MAX = 1500;
@@ -17,9 +18,12 @@ type Group = ToolGroup | TextGroup;
 
 export interface RunCardRenderOptions {
   signCallback?: (action: string) => string;
+  /** Clock used for the elapsed display. Defaults to Date.now(). */
+  now?: number;
 }
 
 export function renderCard(state: RunState, options: RunCardRenderOptions = {}): object {
+  const now = options.now ?? Date.now();
   const elements: object[] = [];
 
   if (state.reasoning.content) {
@@ -49,7 +53,12 @@ export function renderCard(state: RunState, options: RunCardRenderOptions = {}):
 
   if (state.terminal === 'running') {
     if (state.footer) elements.push(footerStatus(state.footer));
+    const elapsed = elapsedText(state, now);
+    if (elapsed) elements.push(noteMd(elapsed));
     elements.push(stopButton(options));
+  } else {
+    const total = totalText(state, now);
+    if (total) elements.push(noteMd(total));
   }
 
   // Mask raw emails across every text field so the Feishu tenant audit doesn't
@@ -202,6 +211,16 @@ function footerStatus(status: Exclude<FooterStatus, null>): object {
         ? '🧰 正在调用工具'
         : '✍️ 正在输出';
   return noteMd(text);
+}
+
+function elapsedText(state: RunState, now: number): string | undefined {
+  if (state.startedAt === undefined) return undefined;
+  return `⏱ 已运行 ${formatElapsedMs(now - state.startedAt)}`;
+}
+
+function totalText(state: RunState, now: number): string | undefined {
+  if (state.startedAt === undefined) return undefined;
+  return `⏱ 用时 ${formatElapsedMs(now - state.startedAt)}`;
 }
 
 function summaryText(state: RunState): string {
